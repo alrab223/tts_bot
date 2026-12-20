@@ -5,12 +5,9 @@
 secrets/
 
 # Installed dependencies and generated files
-.venv/
-__pycache__/
-*.py[cod]
-.ruff_cache/
-.pytest_cache/
-.mypy_cache/
+target/
+dist/
+wsl-arm64-build*/
 
 # Runtime data and exports
 data/

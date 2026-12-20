@@ -1,253 +1,193 @@
-# Discord読み上げBotの導入と移行
+# Discord読み上げBot（Rust版）
 
-`develop_gekiatsu`から音声読み上げを独立させたプロジェクトです。このフォルダだけを別の場所にコピーして運用できます。既存Botのコードとデータは変更しません。
+Python版の読み上げ専用Botを、Serenity・Songbird・Tokioへ移行した実装です。日本語gTTS、8つのスラッシュコマンド、サーバー別キュー、辞書、文中SE、ユーザー別入室SE、SQLite設定とVC接続先の復元を提供します。Rustの実行イメージにPythonは含みません。
 
-DockerにはPython、uv、FFmpeg、Opus、libsodiumとPython依存をまとめています。新しいホスト側で音声用aptパッケージやPythonを個別に導入する必要はありません。まずDiscordのBotトークンを設定し、コンテナを起動してVCへ召喚してください。
+**この変更ではビルド・テスト・Discord接続・性能測定を行っていません。導入前に [MIGRATION_TEST.md](MIGRATION_TEST.md) の手順を別環境で実施してください。** 機能対応・設計変更・互換性上の制約は [MIGRATION_NOTES.md](MIGRATION_NOTES.md) に記載しています。1GB環境での安定動作や削減率は未確認です。
 
-## 含まれる機能
+## Dockerで起動
 
-テキストチャンネルの自動読み上げ、任意テキストの朗読、VCへの召喚・退出、再生停止、再起動後のVC再接続を提供します。音声合成にはgTTSを使います。辞書、読み上げ文中のSE、既存の入室SE設定も移行できます。
-
-設定・再生キュー・VC接続はDiscordサーバーごとに分離しています。読み上げ先は召喚したチャンネルから決まるため、環境変数にサーバーIDやVCのIDを列挙する必要はありません。読み上げは最大100文字、待ち行列はサーバーごとに32件が初期値です。
-
-リマインダー、画像編集、絵文字、一般通知、Discordサウンドボードの登録・直接再生などは含めません。読み上げ文中のSEは順番に再生するため、従来の音声結合による`ffmpeg-python`依存も不要です。
-
-## 動作に必要なもの
-
-- LinuxのDocker EngineとCompose v2、またはWindows／macOSのDocker Desktop。WindowsではLinuxコンテナを使用します。
-- Discord Developer Portalで作成したBotトークン。既存Botと並行運用する場合は別のBotアプリを用意します。
-- Discordと、音声合成に使うGoogleへのインターネット接続。VCの送信にはUDP通信も必要です。
-
-gTTSの音声合成には外部通信が必要です。Googleに接続できなければ読み上げは失敗します。
-
-Discord Developer PortalのBot設定で **Message Content Intent** を有効にします。招待用OAuth2 scopesは`bot`と`applications.commands`、権限は「チャンネルを見る」「接続」「発言」を付けます。通常の読み上げに管理者権限は不要です。[discord.pyの導入説明](https://discordpy.readthedocs.io/en/stable/intro.html#installing)も参照してください。
-
-## 新しい環境でDocker起動
-
-GitHubから取得する場合は、リポジトリへのアクセス権があるアカウントで認証し、次を実行します。
-
-```bash
-git clone https://github.com/alrab223/tts_bot.git
-cd tts_bot
-```
-
-以下のコマンドは、取得またはコピーした`tts_bot`フォルダ内で実行します。
-この節は設定を新規作成する場合の手順です。複製済みの既存設定を使う場合は、`.env`を設定した後、「Dockerのデータ領域へ復元」の手順へ進んでください。
-
-Linux／macOS:
+以下は別の検証・運用環境で実行するコマンドです。Linux amd64を主対象とし、arm64は対象CPUでのビルド・検証が必要です。コンパイルはメモリに余裕がある別ホストで行い、1GBインスタンスには実行イメージを転送する運用を推奨します。
 
 ```bash
 cp .env.example .env
-```
-
-Windows PowerShell:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-`.env`の`BOT_TOKEN=`にトークンを記入します。この1項目の設定で開始できます。
-
-```bash
+# .envのBOT_TOKENを設定
 docker compose build
-docker compose run --rm --no-deps tts-bot uv run --frozen --no-sync python main.py --check
+docker compose run --rm --no-deps tts-bot --check
 docker compose up -d
 docker compose logs -f --tail=100
 ```
 
-`--check`はDiscordへログインせずに、Pythonパッケージ、Opusのロード、FFmpegによる無音PCMの生成、データ保存先を確認します。既存設定を復元する場合は、空のデータ領域が必要なので、この検証・Bot起動より先に次節の復元を実行してください。
-Dockerのビルド中にも一時的な保存先で同じ検証を行い、音声用ライブラリが使えなければビルドを失敗させます。
+Windows PowerShellで設定ファイルを用意する場合は `Copy-Item .env.example .env` を使います。Docker DesktopはLinuxコンテナへ設定してください。
 
-DiscordでVCに参加し、読み上げたいテキストチャンネルで`/botをボイスチャンネルに召喚`を実行します。このチャンネルの読み上げが自動で有効になります。`/朗読`で短い文章を試します。
-
-コマンドのグローバル登録はDiscordへの反映に時間がかかる場合があります。開発時にすぐ確認したい場合だけ`.env`の`COMMAND_GUILD_ID`にテスト先のDiscordサーバーIDを設定して起動します。この値はコマンドの登録先であり、読み上げ先チャンネルの指定ではありません。運用時は空に戻し、再起動してください。
-
-## 既存Botから設定と音声を移行
-
-### 読み上げ用データの書き出し
-
-GitHubのリポジトリには既存設定や音声を含めません。ローカルの`data/`に書き出し済みの設定がある場合は再書き出し不要です。移行結果と不足している参照音声のパスは`data/migration-report.json`で確認できます。既存データを引き継ぐ場合は、`data/`を別途コピーしてください。
-
-現在のBotのルート直下にある`tts_bot`から、uvで実行します。元Botは稼働したままでも、移行スクリプトはSQLiteを読み取り専用で開きます。移行先のBotは停止しておきます。
-
-```bash
-uv sync --locked --no-install-project
-uv run --frozen --no-sync python scripts/migrate_legacy.py --source ..
-```
-
-`data/speech.sqlite3`と`data/audio/`に、次だけを複製します。
-
-- `read_text_se`のトリガー・音量・優先度と、参照されているSEファイル
-- `enter_se`のユーザー別入室SE設定と、その音声ファイル
-
-元の絶対パスは、移行先の`data/audio`に対する相対パスへ置き換えます。参照音声が存在しないものは件数を表示してスキップします。生成済みの読み上げ音声、元の`.env`、Google認証情報、リマインダー、画像編集台帳はコピーしません。
-同じユーザーの入室SEが元DBに重複する場合は、既存Botと同じ先頭行を採用します。同じトリガーのSEが複数ある場合は優先度順の先頭を採用します。
-
-既存データがある移行先は保護します。同じ単語・ユーザーIDの設定を更新する場合だけ`--merge`を付けます。別の空フォルダへ出力するには`--destination /path/to/exported-data`を使います。
-
-```bash
-uv run --frozen --no-sync python scripts/migrate_legacy.py --source .. --destination ./exported-data
-```
-
-読み上げのオンオフ状態も継承する場合は`--guild-id <移行先DiscordサーバーID>`を付けます。同じDiscordサーバーの旧読み上げチャンネルIDまで継承する場合だけ、さらに`--keep-channels`を付けます。別のDiscordサーバーへ移す場合はこのオプションを使いません。VCの接続先は新しいBotを召喚して設定します。
-
-### Dockerのデータ領域へ復元
-
-新環境へ`tts_bot`フォルダと、書き出した`data`フォルダをコピーし、`.env`を設定してから実行します。`data`はDockerのビルド対象に入らないため、明示的にnamed volumeへ復元します。
+既存のnamed volume `gekiatsu-tts_tts-data` はそのまま使用します。既存データがある場合は、先にPython版を停止してバックアップし、空データへの復元コマンドは実行しません。新しいvolumeへ復元する場合は **`--check`やBotの初回起動より先** に行います。
 
 ```bash
 docker compose build
-docker compose run --rm --no-deps --volume ./data:/import:ro tts-bot uv run --frozen --no-sync python scripts/restore_data.py
+docker compose run --rm --no-deps --volume ./backup-data:/import:ro tts-bot restore
 docker compose up -d
 ```
 
-復元は空のnamed volumeに対して一度だけ実行できます。既存データを自動削除しません。復元スクリプトはSQLiteのbackup APIを使い、移行元にWALが残っている場合も確定済みトランザクションを取り込みます。別の書き出し先を使った場合は`./data`をそのパスに置き換えます。
+`restore`は空の保存先だけを受け付け、SQLite backup APIでWALの確定データも取り込みます。DB・`audio/`・`dictionary.csv`をコピーし、キャッシュや秘密情報はコピーしません。中断した復元先へ再実行する場合も自動上書きしません。
 
-## 辞書の設定
+Discord Developer Portalで **Message Content Intent** を有効にしてください。招待scopeは`bot`と`applications.commands`、権限は「チャンネルを見る」「接続」「発言」です。DiscordへのHTTPS/WebSocket/UDPとGoogleへのHTTPS接続が必要です。読み上げたいテキストチャンネルで `/botをボイスチャンネルに召喚 vc_id:接続先VCのID` を実行します。IDを省略した場合は実行者が参加中のVCを使用します。
 
-### ローカルCSV
+## コマンド
 
-初回起動時に`data/dictionary.csv`を作ります。形式は次のとおりです。優先度の小さいものから置換します。
-
-```csv
-word,reading,priority
-Discord,ディスコード,1
-uv,ユーブイ,10
-```
-
-DockerではCSVをホストで編集し、次のようにコピーしてから`/読み上げ辞書更新`を実行します。初期設定の時点では、復元する`data`フォルダへCSVを含めても構いません。
-
-```bash
-docker compose cp ./dictionary.csv tts-bot:/app/data/dictionary.csv
-```
-
-### 現在のGoogle Sheets辞書を引き続き使用
-
-既存のサービスアカウントJSONを`secrets/service_account.json`へ手動でコピーし、対象のスプレッドシートをそのアカウントに共有します。JSONをGitやDockerイメージへ含めない構成です。Googleの辞書内容は移行スクリプトでは取得しません。
-
-`.env`に`GOOGLE_SHEET_ID=<スプレッドシートID>`を設定します。現在と同じシート名で開く場合は、代わりに`GOOGLE_SHEET_NAME=読み上げ`を使えます。先頭シートの列順を「単語、読み、優先度」にします。
-
-```bash
-docker compose -f compose.yaml -f compose.google.yaml up -d --build
-```
-
-以降の停止・更新操作も同じ2つの`-f`を指定します。Googleへの接続失敗時は起動を継続し、置換なしの読み上げになります。実行中の辞書更新が失敗した場合は、直前の辞書を維持します。
-Linuxでは、コンテナのUID 10001がサービスアカウントJSONを読み取れる所有権・グループ権限にしてください。
-
-## コマンド一覧
-
-| コマンド | 動作 |
+| コマンド | 動作・引数 |
 |---|---|
-| `/botをボイスチャンネルに召喚` | 実行者のVCへ接続し、実行チャンネルの読み上げを開始 |
-| `/botをボイスチャットから追い出す` | 再生待ちを破棄し、VCから退出 |
-| `/朗読 text:` | 指定した文章を読み上げ |
-| `/読み上げ停止` | 現在の音声と再生待ちを停止 |
-| `/読み上げ機能のオンオフ` | 自動読み上げの切替。オンにしたチャンネルを対象にする |
-| `/読み上げ辞書更新` | CSVまたはGoogle Sheetsから辞書を再取得 |
-| `/se追加` | 単語に対応するSEを音声添付で登録 |
+| `/botをボイスチャンネルに召喚 vc_id:` | 指定IDの通常VCへ接続・移動し、実行チャンネルの自動読み上げを有効化。ID省略時は実行者のVC |
+| `/読み上げチャンネル設定` | 実行したチャンネルを読み上げ対象として保存し、読み上げをオンにする。VC接続先は維持 |
+| `/botをボイスチャットから追い出す` | 現在の音声・待機キューを停止し、接続先を消して退出 |
+| `/読み上げ機能のオンオフ` | サーバー単位の切替。オンにしたチャンネルを対象にする |
+| `/読み上げ停止` | 現在の音声とサーバー内の待機キューを停止 |
+| `/朗読 text:` | 1〜100文字の文章をキューへ追加。自動読み上げオフ中も使用可能 |
+| `/読み上げ辞書更新` | SQLiteから辞書を再読み込み |
+| `/se追加` | 必須：`音声ファイル`・`トリガー`。任意：`音量`（0.1）・`short`（1）・`優先度`（1） |
 
-SEの`short=1`が文中再生の対象です。`short=0`は旧設定互換のため保存しますが、文中では再生しません。SE設定はプロジェクト内で共通、VC・読み上げ先・オンオフ・再生待ちはサーバーごとです。
+自動読み上げはBot・DM・別チャンネルを除外し、URLを「URL省略」へ置換します。`<`・`!`開始の文章を無視し、100文字超・改行5個以上は省略文へ置換します。添付のみの投稿は「画像が添付されました」と読みます。朗読コマンドはこの省略処理を通しません。
 
-## OSパッケージと再現性
+SE・辞書・入室SEのユーザー設定は全サーバー共通です。VC・読み上げチャンネル・オンオフ・キューはサーバー別です。`short=1`のみ文中再生、同じ出現位置では数値優先度とDBのrowid順を使います。入室SEは既存DBの`enter_se`を読み込みます。入室SE登録コマンドは現行Python版にもありません。
 
-| 役割 | 元のホスト | DockerのDebian Bookworm |
-|---|---|---|
-| 音声のデコード・PCM変換 | ffmpeg 4.1.11とlibavcodec58等 | ffmpegと、その依存するlibavcodec・libavformat・libavutil・libswresample |
-| Discordの音声エンコード | libopus0 | libopus0 |
-| 音声暗号化 | libsodium23・PyNaCl | libsodium23・PyNaCl |
-| CFFIの実行時ABI | libffi6 | libffi8 |
-| HTTPSの証明書 | ca-certificates | ca-certificates |
-| ビルド時のヘッダー | libffi-dev・libsodium-dev | wheelだけをインストールするため不要 |
+VCのIDはDiscordの「ユーザー設定 → 詳細設定 → 開発者モード」を有効にし、対象VCのメニューから「チャンネルIDをコピー」で取得します。`vc_id`はIDの桁落ちを避けるため文字列の引数です。同じサーバー内の通常VCだけを指定できます。ID指定時は実行者自身のVC参加は不要です。
 
-元ホストで確認したバージョンは`docs/host-apt-packages.tsv`に記録しています。OSの世代とCPUが異なる環境へBuster用のABIパッケージをそのまま持ち込まず、Docker内でBookworm用の実行ライブラリを導入します。FFmpegのPythonラッパーは実行ファイルの代わりにはならないため、Dockerfileで`ffmpeg`をapt導入しています。
+読み上げ先だけを変える場合は、新しい対象チャンネル内で `/読み上げチャンネル設定` を実行します。別チャンネルへ変更すると現在の音声と待機を停止します。同じ対象への再設定では停止せず、読み上げをオンにします。VC未接続でも対象の保存はできますが、実際の読み上げにはVC接続が必要です。召喚コマンドも実行チャンネルを対象にするため、再召喚時は実行場所に注意してください。
 
-Pythonは3.11.11、uvは0.6.3、直接・間接Python依存は`uv.lock`で固定しています。PyNaClはdiscord.pyの`voice`追加依存の指定範囲に合わせ1.5.0を選択しています。`uv sync --locked`はロックファイルの更新が必要なら失敗します。[uv公式のDocker導入手順](https://docs.astral.sh/uv/guides/integration/docker/)に沿ってuvをイメージへ組み込んでいます。
+起動時の自動参加先は `DATA_DIR/speech.sqlite3` の `guild_settings.voice_channel_id`、読み上げ対象は同じテーブルの `read_channel_id` に保存されます。VC接続先がNULLなら起動時には参加しません。召喚成功時に接続先を保存し、通常の再起動ではそのVCへ再接続します。退出コマンドは接続先をNULLにします。
 
-aptリポジトリの更新により、同じDockerfileでも将来の再ビルドではOSパッケージのパッチ版が変わります。完全に同じ実行環境を持ち運ぶ場合は、ビルド済みイメージを保存・転送してください。同じCPUアーキテクチャの移行先では再ビルド不要です。
+## 辞書
 
-```bash
-docker image save -o gekiatsu-tts-1.0.0.tar gekiatsu-tts:1.0.0
-# 移行先で実行
-docker image load -i gekiatsu-tts-1.0.0.tar
-docker compose up -d --no-build
+辞書は `data/speech.sqlite3` の `tts_dictionary` テーブルで管理します。小さい優先度から順に文字列置換し、同順位は `id` 順です。Botの初回起動時、既存DBの辞書が空で `data/dictionary.csv` が存在すれば、一度だけCSVから取り込みます。CSV自体は変更・削除しません。以後CSVを編集しても自動反映されません。
+
+Botを停止し、SQLiteで追加・変更できます。変更後にBotを起動すると反映され、起動中にDBを変更した場合はDiscordの `/読み上げ辞書更新` で再読み込みします。
+
+```sql
+INSERT INTO tts_dictionary(word, reading, priority) VALUES ('Discord', 'ディスコード', 1);
+SELECT id, word, reading, priority FROM tts_dictionary ORDER BY priority, id;
 ```
 
-arm64のラズパイとamd64のPCをまたぐ場合は、移行先でビルドするか、各アーキテクチャ向けのイメージを用意します。対象は64bitのLinux arm64／amd64です。音声再生にホストのサウンドカードや`/dev/snd`のマウント、受信用ポートの公開は不要です。
-
-イメージ内で実際に導入されたaptパッケージの一覧は次で取得できます。
+CSVを明示的に取り込む場合はBot停止後に実行します。列は `word,reading,priority` で、従来と同じヘッダー別名・優先度の省略に対応します。既存辞書があると上書きを拒否します。意図的に全置換する場合だけ `--replace` を付けてください。
 
 ```bash
-docker compose run --rm --no-deps tts-bot cat /usr/local/share/tts-os-packages.txt
+./tts-bot import-dictionary --file ./dictionary.csv
+# 既存辞書を全置換する場合
+./tts-bot import-dictionary --file ./dictionary.csv --replace
 ```
 
-## 停止と更新とバックアップ
+Google Sheets連携は廃止しました。シートのデータは自動移行されません。使用していたシートをUTF-8のCSVとして保存し、上記コマンドで取り込んでください。Google関連の旧環境変数は辞書の取得に使用しません。
 
-旧バージョンから更新した場合は、起動時に廃止された音声合成設定をDBから除去します。読み上げ先・VC接続先・SE・辞書は保持します。
+Docker Composeでの取込例です。ホストの `dictionary.csv` はコンテナのUID 10001が読めるようにします。
+
+```bash
+docker compose stop tts-bot
+docker compose run --rm --no-deps --volume "$(pwd)/dictionary.csv:/import/dictionary.csv:ro" tts-bot import-dictionary --file /import/dictionary.csv
+docker compose up -d
+```
+
+既存辞書を置き換える場合は、取込コマンドの末尾に `--replace` を追加します。旧Sheets利用時に古いローカルCSVが残っていた場合、初回起動時にそのCSVが取り込まれることがあります。内容を確認したうえで、シートから書き出したCSVを明示的に取り込んでください。初回CSVが不正・読取不可・容量超過の場合、移行を中断してBotの起動を停止します。
+
+再読み込みに失敗した場合は、動作中の直前の辞書を維持します。SQLiteの更新時はDBをバックアップし、トランザクションを使ってください。
+
+## 環境変数
+
+| 変数 | 初期値・用途 |
+|---|---|
+| `BOT_TOKEN` | 必須。ソースへ書き込まない |
+| `COMMAND_GUILD_ID` | 空ならグローバル登録。開発サーバーへ即時登録するときだけ指定 |
+| `DATA_DIR` | `./data`。Dockerでは`/app/data`へ上書き |
+| `QUEUE_LIMIT` | 32。サーバー別の待機件数、再生中1件は別枠 |
+| `MAX_VOICE_SESSIONS` | 8。同時VC接続・接続試行の上限。1GBで8接続を保証する値ではない |
+| `SYNTHESIS_CONCURRENCY` | 2。全サーバー合計の同時音声生成数 |
+| `CACHE_MAX_BYTES` | 134217728（128MiB）。生成MP3のディスク容量上限 |
+| `CACHE_MAX_AGE_SECS` | 86400。期限切れキャッシュを次回アクセス時に削除 |
+| `HTTP_RESPONSE_MAX_BYTES` | 4194304（4MiB）。TTS応答・1クリップのMP3上限 |
+| `DICTIONARY_MAX_BYTES` | 8388608（8MiB）。CSV取込とSQLite辞書の読み込み容量の上限 |
+| `MAX_RENDER_CHARS` | 10000。辞書による展開後の文字数上限 |
+| `FFMPEG_EXECUTABLE` | `ffmpeg`。ネイティブデコード不能なSEのみの互換変換 |
+| `RUST_LOG` | `warn,tts_bot=info`。通常は本文・トークンをログに含めない |
+
+Composeは768MiBメモリ上限、128MiB予約、非root UID/GID 10001、読み取り専用rootfs、永続volume、ログローテーション、`unless-stopped`を設定しています。768MiBは調整用の初期設定であり実測に基づく必要量ではありません。ファイルキャッシュもコンテナのメモリ制限へ算入されます。
+
+## 音声処理と保存
+
+gTTSと同じGoogle Translateの非公式な日本語TTSへRustからHTTP要求します。有料のCloud TTS APIやPythonプロセスは使いません。このサービスは仕様・可用性・レート制限を保証せず、上流の変更で動かなくなる可能性があります。[gTTS公式説明](https://github.com/pndurette/gTTS)を参照してください。
+
+通常のMP3はSongbird／Symphoniaでファイルから読み、音量調整・リサンプリング・Opus送信を行います。AAC/FLAC/M4A/MP3/OGG/OPUS/WAVの登録を受け付けます。Symphoniaが開けないSEはFFmpegでWAVへ変換します。互換変換は1ファイル64MiB未満・120秒以内です。未対応プロファイルや壊れた音声を含むすべてのファイルの互換性は未確認です。
+
+生成MP3は `data/cache/rust-v2/` に最大1024ファイルまで保存し、容量・保存期間で掃除します。使用中の音声は削除せず、満杯ならその合成を失敗としてログに記録します。変換中の一時音声は別枠で最大64MiB×同時VC数、生成中は最大4MiB×同時生成数が追加で必要です。SEの永続保存容量はこの制限に含まれません。
+
+## 停止・更新・バックアップ
 
 ```bash
 docker compose ps
 docker compose logs --tail=100
 docker compose stop
+docker compose cp tts-bot:/app/data ./backup-data
 docker compose up -d --build
 ```
 
-設定・SE・辞書はnamed volumeの`gekiatsu-tts_tts-data`に保存し、コンテナを作り直しても維持します。`docker compose down`はデータを残します。`down -v`はデータを削除するため、通常の更新には使いません。
+`down -v`は保存データを消すため通常運用では使用しません。`.env`とGoogle認証JSONは別に保管します。heartbeatはDiscord Gateway接続中に更新します。`unhealthy`だけではDockerは自動再起動しないため、ログとネットワークを調査してください。
 
-ホストへバックアップする場合は、Botを停止してから取得します。
+旧統合Botの `data/bot.sqlite3` を移行する場合は、Rustバイナリの `migrate-legacy --source /path/to/old-bot --destination ./exported-data` を使用できます。既存の読み上げ専用 `speech.sqlite3` は変換不要です。詳細とPython版への切り戻しは [MIGRATION_TEST.md](MIGRATION_TEST.md) を参照してください。
 
-```bash
-docker compose stop
-docker compose cp tts-bot:/app/data ./backup-data
-docker compose up -d
+## 開発・検証
+
+### WSLでARM64向けにビルド
+
+Windowsから、WSLでのビルドから配布フォルダの作成までまとめて実行できます。Debian 10の実行先には、[ビルド用Debian 10 WSLの準備手順](MIGRATION_TEST.md#debian-10互換のwslビルド環境)で作成したディストリビューションを指定します。Ubuntu 24.04ではglibc 2.39を要求する実行ファイルになるため、Debian 10では起動できません。通常パッケージにはDB・設定等を含むため、実行前にBotを停止してください。
+
+```powershell
+.\build-and-package-arm64.bat -Distribution Debian10-TTS
+
+# WSLディストリビューション名と並列数を指定
+.\build-and-package-arm64.bat -Distribution Debian10-TTS -Jobs 4
+
+# LTOを無効にしてコンパイル時間を優先
+.\build-and-package-arm64.bat -Distribution Debian10-TTS -FastBuild
+
+# 実行ファイルの更新用（DB、設定、音声は含めない）
+.\build-and-package-arm64.bat -Distribution Debian10-TTS -UpdateOnly
 ```
 
-`backup-data`は新環境での初回復元にも使えます。`.env`とGoogleサービスアカウントJSONは別管理です。`data/cache`の生成音声は再生終了時に削除し、移行時の復元対象にも含めません。
+このバッチは毎回Windows側にソースのスナップショットを作成し、WindowsドライブがWSLから参照可能なことを前提にWSLのLinuxファイルシステムでビルドします。WSL側はソース内容が同じ場合に同一パスを再利用し、Cargoターゲットとダウンロード済み依存も `~/.cache/tts-bot-arm64/target` 等で再利用します。ソースや設定変更時には必要な再コンパイルが発生します。配布先は実行結果の `Output:` に表示します。ビルド後、ELFが要求するglibcが既定の2.28を超える場合はパッケージ作成を中止します（対象OSが異なれば `-MaxGlibc 2.39` のように指定可能）。これは実行先での全ライブラリ互換性を保証しません。実行時にAPT設定の変更や依存パッケージのインストールは行いません。
 
-コンテナはUID 10001の一般ユーザーとして動作し、書き込み先は`/app/data`と一時領域だけです。ホストの`./data`を直接bind mountする構成へ変更する場合は、UID 10001が書き込める権限を設定してください。起動後のヘルスチェックはDiscord接続中に更新するheartbeatを見ます。`unhealthy`だけではDockerは自動再起動しないため、まずログとネットワークを確認します。
+並列数の初期値は自動です。WSLから見えるCPU数と使用可能メモリを基に、1ジョブあたり約2GiBを目安として最大16に制限し、決定した値を表示します。これは目安であり、メモリ上限を保証しません。`-Jobs` を指定すれば手動で変更できます。`-FastBuild` は最適化レベルを保ったままLTOを無効化し、コード生成単位を増やします。ビルド速度が上がる可能性がありますが、実行時性能やファイルサイズは変わる可能性があり、実測はしていません。通常ビルドと高速ビルドの切り替え後は再コンパイルが発生します。Rustのバージョンや依存関係が変わった場合も再ビルドされます。
 
-## Dockerを使わずuvで起動
+ビルドのみをWSLで行う場合：
 
-Linuxでは以下を導入します。Debian Bookwormを想定したパッケージ名です。
+Windows PowerShellで `.\prepare-wsl-arm64.bat` を実行すると、`wsl-arm64-builds` の下にソースとビルドスクリプトをまとめた新しいフォルダを作成します。既存のビルドフォルダは変更しません。表示されたフォルダへWSLで移動し、次を実行します。
 
-```bash
-sudo apt-get update
-sudo apt-get install -y ffmpeg libopus0 libsodium23 libffi8 ca-certificates
-uv sync --locked --no-install-project
-uv run --frozen --no-sync python main.py --check
-uv run --frozen --no-sync python main.py
+```sh
+sh ./build-arm64.sh
 ```
 
-Windowsでネイティブ起動する場合はFFmpegとOpus DLLの導入が別途必要です。OS依存まで含めて揃える用途ではDocker DesktopのLinuxコンテナを使用してください。
+初回のAPT依存関係や以前のARM64 404の対処、配布ファイルの作成方法は、ビルドフォルダ内のREADMEを参照してください。準備バッチはビルド、Botの起動、データのコピーを行いません。
 
-## コードの整形と静的チェック
+### 配布用パッケージ
 
-Pythonコードはインデント3スペースの既存規約を維持し、行長79文字で統一します。
-開発用ツールは`uv.lock`に固定し、Dockerの本番イメージには含めません。
+Linux版をビルドした後、Windows PowerShellで `./package-linux.bat` を実行すると、実行に必要なファイルを `dist/tts-bot-linux-amd64-full-日時-識別子/` へまとめます。再ビルドは行わず、`target/x86_64-unknown-linux-gnu/release/tts-bot` を使います。
 
-```bash
-uv sync --locked --no-install-project
-uv run --frozen --no-sync ruff format .
-uv run --frozen --no-sync ruff check .
-uv run --frozen --no-sync pycodestyle --config=setup.cfg .
+通常パッケージはBotを停止してから作成します。`.env`・DB・旧CSV・SEを含み、DBはWindows標準のSQLiteライブラリでスナップショットを作成します。Google認証ファイルは明示指定した場合のみ含みます。WSLへの`sqlite3`の追加インストールは不要です。`deps`・ビルドキャッシュ・生成音声・heartbeat等は含みません。既存の出力や元データを上書き・削除せず、毎回新しいフォルダを作ります。
+
+```powershell
+# 初回配置用：Botを停止して実行
+.\package-linux.bat
+
+# 更新用：実行ファイルと起動スクリプト等だけ。設定・データ・認証は含めない
+.\package-linux.bat -UpdateOnly
+
+# 別のデータ保存先を使う場合
+.\package-linux.bat -DataDirectory "D:\tts-data"
+
+# ARM64版をビルド済みの場合
+.\package-linux.bat -Target aarch64-unknown-linux-gnu
 ```
 
-変更を加えず整形状態だけを確認する場合は`ruff format --check .`を使います。
-`setup.cfg`、`.editorconfig`、VS CodeのPython設定も3スペースに合わせています。
+通常パッケージでは `DATA_DIR=./data`、`GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/service_account.json`、`FFMPEG_EXECUTABLE=ffmpeg` に揃え、その他の`.env`設定を保持します。複雑なdotenv変数展開やLinuxの絶対パスをコピー元に使う場合は、`-DataDirectory`・`-ServiceAccountFile`でWindowsから読めるパスを明示してください。配布先は任意の `-OutputRoot` で変更できます。実行先の手順は同梱の [README_LINUX.md](tools/package/README_LINUX.md) を参照してください。
 
-## 検証
+Linuxでの起動には、プロジェクト直下の [start.sh](start.sh) を使います。このファイルはパッケージにもコピーされます。配布先では、そのフォルダ内で `chmod +x tts-bot` を実行してから `sh ./start.sh` で起動します。プロジェクト直下で使う場合は、同じCPU向けの `target/<target>/release/tts-bot`、または `target/release/tts-bot` を探して起動します。
 
-Discordへログインせずに行う自動テスト:
+完成したファイルは `dist` の直下ではなく、実行結果の `Output:` に表示される新しいサブフォルダ内にあります。出力に`INCOMPLETE`が残る場合はパッケージ作成が途中で止まっています。バッチのエラーを解消して実行し直し、新しい出力を使用してください。必須ファイル等のチェックは出力作成前に行います。失敗時はエラーを確認できるよう、対話的なウィンドウを閉じる前に入力を待ちます。
 
-```bash
-uv sync --locked --no-install-project
-uv run --frozen --no-sync python -m unittest discover -s tests -v
-uv lock --check
-```
+推奨ツールチェーンは `rust-toolchain.toml` のRust 1.99.0です。実行時はPython・uv・PyNaCl・libsodiumを必要としません。ビルド用依存、Cargo.lock生成、テスト、CPU/RSS/cgroup計測、移行判定は [MIGRATION_TEST.md](MIGRATION_TEST.md) にまとめています。
 
-実運用の確認は、専用Botを招待したテストサーバーで、召喚→通常投稿→朗読→停止→退出を試します。元のBotと同じトークンで同時起動しないでください。
-
-### 作成時の検証結果
-
-2026年10月20日時点で、自動テスト20件、uvのロック整合性、Compose設定の構文、ホスト上でのFFmpeg実行・PCM生成・Opusエンコードを確認しました。Pythonベースイメージのレジストリ情報にはamd64・arm64が含まれています。
-
-この作業環境ではDockerデーモンへのアクセス権限がなく、イメージの実ビルドとコンテナ起動は未検証です。上記の初回ビルドと`--check`を、Dockerを操作できるホストで実行してください。実Discordでの接続・読み上げ試験も、そのホスト上で行います。
+この作業ツリーはRust版専用です。Python実装・依存管理・専用テスト・旧Docker設定は削除しています。旧版との比較やロールバックには、Git履歴の `ba31b3b` を別の場所へチェックアウトするか、保管済みの旧イメージを使用してください。手順は [MIGRATION_TEST.md](MIGRATION_TEST.md) に記載しています。
