@@ -17,9 +17,13 @@ pub const STOP: &str = "読み上げ停止";
 pub const READ: &str = "朗読";
 pub const DICTIONARY: &str = "読み上げ辞書更新";
 pub const SOUND: &str = "se追加";
+pub const RELOAD: &str = "reload";
 
 pub fn definitions() -> Vec<CreateCommand> {
     vec![
+        CreateCommand::new(RELOAD)
+            .description("運用者専用。全サーバーの読み上げ処理を無停止で更新します")
+            .dm_permission(false),
         CreateCommand::new(CONNECT)
             .description("指定IDまたは参加中のVCに接続し、このチャンネルを読み上げます")
             .dm_permission(false)
@@ -289,6 +293,7 @@ async fn respond(app: &Arc<App>, ctx: &Context, command: &CommandInteraction) ->
             match command.data.name.as_str() {
                 CONNECT => "VCに接続できません。Botの接続・発言権限、同時VC数の上限を確認してください。",
                 DICTIONARY => "辞書を更新できません。SQLiteの辞書データと容量上限を確認してください。",
+                RELOAD => "更新できませんでした。現在の処理を維持します。更新ファイル・実行権限・互換性を確認してください。",
                 SOUND => "SEを登録できませんでした。単語・音声形式・音量0〜1・short 0/1・20MiB以下を確認してください。",
                 _ => "処理に失敗しました。設定と接続状態を確認してください。",
             }.to_owned()
@@ -312,6 +317,7 @@ async fn execute(
     guild: GuildId,
 ) -> Result<String> {
     match command.data.name.as_str() {
+        RELOAD => app.synth.reload.activate(command.user.id.get()).await,
         CONNECT => {
             let channel = connect_target(ctx, command, guild).await?;
             app.connect(guild.get(), channel, command.channel_id)

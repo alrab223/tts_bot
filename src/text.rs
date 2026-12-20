@@ -144,7 +144,7 @@ impl TextProcessor {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rule {
     pub word: String,
     pub reading: String,

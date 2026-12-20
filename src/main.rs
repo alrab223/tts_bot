@@ -7,6 +7,7 @@ mod data_tools;
 mod dictionary;
 mod events;
 mod http;
+mod reload;
 #[cfg(test)]
 mod regression;
 mod session;
@@ -331,6 +332,13 @@ async fn entry() -> Result<()> {
 }
 
 fn main() {
+    // 合成専用プロセスは .env、Discord、DB、常駐タスクを初期化しない。
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(reload::PROTOCOL)) {
+        if reload::serve().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let _ = dotenvy::dotenv();
     // 低CPU環境向け。音声ミキサーはSongbird側のスケジューラーが管理する。
     let runtime = match tokio::runtime::Builder::new_multi_thread()

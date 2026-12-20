@@ -52,7 +52,18 @@ ldd target/release/tts-bot
 
 `src/regression.rs`にはURL・文字数、辞書の数値優先度、SE分離順、gTTS前処理・Unicode分割、キャッシュpin／容量、停止のサーバー分離、DBの未知列保持、旧Bot移行、空保存先復元のテストを用意しています。未実行のため、件数・成功結果は実行環境で記録してください。音声プロトコル、TTS通信、複数サーバーの実再生はこの単体テストだけでは確認できません。
 
-追加したチャンネル指定についても、IDの桁落ち・不正入力、通常VCと同一サーバーの検査、8コマンドの定義、読み上げ先だけを変更した場合のVC接続先保持・DB保存・旧対象の待機破棄を回帰テストへ追加しています。これらも未実行です。
+追加したチャンネル指定についても、IDの桁落ち・不正入力、通常VCと同一サーバーの検査、9コマンドの定義、読み上げ先だけを変更した場合のVC接続先保持・DB保存・旧対象の待機破棄を回帰テストへ追加しています。
+
+Windows で合成用プロセスの切り替えを含めて検証する場合は次の手順を使います。実行ファイルを使うテストでは音声キャッシュの代替データを使い、外部への音声合成要求や Discord 接続は行いません。
+
+```powershell
+cargo build --locked --features rusqlite/bundled
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$env:TTS_TEST_BINARY = (Resolve-Path 'target/debug/tts-bot.exe').Path
+cargo test --locked --features rusqlite/bundled -- --include-ignored
+```
+
+実機ではテスト用 VC で長い発言と後続の発言を順に投入し、最初の再生中に運用者が `/reload` を実行します。VC が切れず、先頭が最後まで流れ、後続の発言が新しい合成処理で順に1回ずつ流れることを確認します。
 
 Python関連ファイルはこの作業ツリーから削除しています。比較用の旧版はGit履歴から別ディレクトリへ展開し、その中でuvを使用します。以下も別環境で実施する手順です。
 
@@ -98,7 +109,7 @@ docker compose exec tts-bot sh -c 'command -v python || true'
 docker compose exec tts-bot cat /usr/local/share/tts-os-packages.txt
 ```
 
-期待結果はUID/GID10001、Pythonなし、heartbeat正常、Discordで8コマンドが登録されることです。`docker compose config --quiet`で構文を確認できます。`docker compose config`をそのまま共有すると展開されたトークンが含まれる可能性があるため保存しません。
+期待結果はUID/GID10001、Pythonなし、heartbeat正常、Discordで9コマンドが登録されることです。`docker compose config --quiet`で構文を確認できます。`docker compose config`をそのまま共有すると展開されたトークンが含まれる可能性があるため保存しません。
 
 同じCPUのOCIへビルド済みイメージを転送する例：
 
@@ -484,7 +495,7 @@ Linux版をビルドした後、Windows PowerShellで `./package-linux.bat` を�
 
 ### 導入判定
 
-- 別環境のビルド・回帰・DAVE実接続・8コマンド・辞書・SE・DB保持が合格している。
+- 別環境のビルド・回帰・DAVE実接続・9コマンド・辞書・SE・DB保持が合格している。
 - Pythonと同条件の測定値が揃い、対象1GBインスタンスでOOMや継続的な音途切れがなく、必要な同時VC数で運用可能と判断できる。
 - SIGTERM・通信障害・キュー満杯・停止と再接続の競合・長時間試験で、受付済みジョブの順序と状態復元を確認した。
 - Pythonイメージ・DB/音声/辞書のバックアップと秘密情報を保管し、ロールバックを実際に試した。

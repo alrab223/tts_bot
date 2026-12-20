@@ -62,7 +62,8 @@ Cargo.toml / rust-toolchain.toml
 src/
   main.rs          CLI、ランタイム、signals、heartbeat
   config.rs        環境設定・保存先の初期化
-  commands.rs      8コマンドの定義・応答・SE登録
+  commands.rs      9コマンドの定義・応答・SE登録
+  reload.rs        /reload の権限確認、合成処理の世代管理と子プロセス通信
   events.rs        Discordイベント・VC状態・メンション
   app.rs           設定・接続・サーバー別ワーカーの統合
   session.rs       有限FIFO、世代、接続ロック、ドライバー通知

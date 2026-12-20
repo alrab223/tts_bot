@@ -95,8 +95,9 @@ fn command_schema_preserves_existing_commands_and_adds_channel_configuration() -
     let definitions = definitions
         .as_array()
         .context("Command definitions are not an array")?;
-    assert_eq!(definitions.len(), 8);
+    assert_eq!(definitions.len(), 9);
     for name in [
+        commands::RELOAD,
         commands::CONNECT,
         commands::DISCONNECT,
         commands::TOGGLE,
@@ -121,10 +122,8 @@ fn command_schema_preserves_existing_commands_and_adds_channel_configuration() -
     Ok(())
 }
 
-#[tokio::test]
-async fn read_channel_configuration_persists_and_preserves_voice_target() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let config = Arc::new(Config {
+pub(crate) fn test_config(directory: &tempfile::TempDir) -> Arc<Config> {
+    Arc::new(Config {
         data: directory.path().join("data"),
         ffmpeg: "ffmpeg".into(),
         queue_limit: 32,
@@ -136,7 +135,13 @@ async fn read_channel_configuration_persists_and_preserves_voice_target() -> Res
         dictionary_bytes: 8 * 1024 * 1024,
         max_render_chars: 10000,
         command_guild: None,
-    });
+    })
+}
+
+#[tokio::test]
+async fn read_channel_configuration_persists_and_preserves_voice_target() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = test_config(&directory);
     config.prepare()?;
     let app = App::new(config, songbird::Songbird::serenity()).await?;
     app.save(Settings {
